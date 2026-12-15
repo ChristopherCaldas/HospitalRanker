@@ -9,6 +9,7 @@ import predictorsRouter from './routes/predictors'
 import moversRouter from './routes/movers'
 import qualityRouter from './routes/quality'
 import nearbyRouter from './routes/nearby'
+import liveWaitsRouter from './routes/liveWaits'
 import { pool } from './db/pool'
 
 // The Express app, separate from `listen` so tests can drive it directly.
@@ -25,6 +26,7 @@ app.use('/api/predictors', predictorsRouter)
 app.use('/api/movers', moversRouter)
 app.use('/api/quality', qualityRouter)
 app.use('/api/nearby', nearbyRouter)
+app.use('/api/live-waits', liveWaitsRouter)
 
 app.get('/api/health', async (_req, res) => {
   try {

@@ -19,6 +19,11 @@ vi.mock('../src/services/performance', () => ({
 vi.mock('../src/services/profile', () => ({ getProfileExtras: vi.fn() }))
 vi.mock('../src/services/quality', () => ({ getChain: vi.fn(), getEquity: vi.fn(), getValue: vi.fn() }))
 vi.mock('../src/services/nearby', () => ({ MAX_MILES: 100, nearbyHospitals: vi.fn(), originFromZip: vi.fn(), originFromPoint: vi.fn() }))
+vi.mock('../src/services/liveWaits', () => ({
+  CACHE_MS: 600_000, getLiveWaits: vi.fn(),
+  SOURCE_URLS: { northwell: 'https://nw.example', nyu: 'https://nyu.example' },
+  SOURCE_LABELS: { northwell: 'Northwell Health', nyu: 'NYU Langone Health' },
+}))
 
 const { app } = await import('../src/app')
 const { pool } = await import('../src/db/pool')
@@ -33,6 +38,7 @@ const { getHospitalPerformance, getLeaderboard } = await import('../src/services
 const { getChain, getEquity, getValue } = await import('../src/services/quality')
 const { getProfileExtras } = await import('../src/services/profile')
 const { nearbyHospitals, originFromZip, originFromPoint } = await import('../src/services/nearby')
+const { getLiveWaits } = await import('../src/services/liveWaits')
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -210,5 +216,20 @@ describe('GET /api/nearby', () => {
 
     vi.mocked(originFromZip).mockResolvedValueOnce(null)
     expect((await request(app).get('/api/nearby?zip=99999')).status).toBe(404)
+  })
+})
+
+describe('GET /api/live-waits', () => {
+  it('serves the waits with the source list and a CDN cache header', async () => {
+    vi.mocked(getLiveWaits).mockResolvedValue({ fetchedAt: 'now', waits: [], failed: ['nyu'] } as never)
+    const res = await request(app).get('/api/live-waits')
+    expect(res.status).toBe(200)
+    expect(res.headers['cache-control']).toContain('s-maxage=600')
+    expect(res.body).toMatchObject({ failed: ['nyu'], sources: [{ id: 'northwell', label: 'Northwell Health' }, { id: 'nyu' }] })
+  })
+
+  it('returns 502 when loading throws', async () => {
+    vi.mocked(getLiveWaits).mockRejectedValue(new Error('boom'))
+    expect((await request(app).get('/api/live-waits')).status).toBe(502)
   })
 })
