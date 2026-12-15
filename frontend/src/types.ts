@@ -551,3 +551,24 @@ export interface Nearby {
   scope: Scope
   hospitals: NearbyHospital[]
 }
+
+export type LiveWaitSource = 'northwell' | 'nyu'
+
+// GET /api/live-waits: ER waits hospitals post themselves (time to first
+// clinician contact), only for the systems that publish one.
+export interface LiveWait {
+  facilityId: string
+  campus: string
+  address: string
+  minutes: number
+  source: LiveWaitSource
+  sourceUrl: string
+  asOf: string
+}
+
+export interface LiveWaits {
+  fetchedAt: string
+  waits: LiveWait[]
+  failed: LiveWaitSource[]
+  sources: { id: LiveWaitSource; label: string; url: string }[]
+}

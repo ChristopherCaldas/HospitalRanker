@@ -1,10 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import axios from 'axios'
-import type { Nearby, NearbyHospital, Scope } from '../types'
+import type { LiveWait, LiveWaits, Nearby, NearbyHospital, Scope } from '../types'
 import { GROUPS, SCOPE_INFO } from '../lib/quality'
 import { VERDICT_LABELS, formatScore } from '../lib/performance'
 import { href } from '../lib/router'
 import HowToRead from '../components/HowToRead'
+import { SOURCE_NAMES, formatAge, formatWait, minutesAgo, waitsByHospital } from '../lib/liveWaits'
 
 export const RADII = [10, 25, 50, 100]
 const SCOPES: Scope[] = ['overall', 'outcome', 'process', ...GROUPS]
@@ -39,6 +40,19 @@ export default function NearbyView({ zip: routeZip }: { zip?: string }) {
   const [data, setData] = useState<Nearby | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [liveWaits, setLiveWaits] = useState<LiveWaits | null>(null)
+
+  // Live ER waits are optional extras: if they fail, the page works without them.
+  useEffect(() => {
+    let current = true
+    axios
+      .get<LiveWaits>('/api/live-waits')
+      .then(res => current && setLiveWaits(res.data))
+      .catch(() => {})
+    return () => {
+      current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (routeZip && /^\d{5}$/.test(routeZip)) {
@@ -166,7 +180,7 @@ export default function NearbyView({ zip: routeZip }: { zip?: string }) {
       )}
       {data && (
         <div className={loading ? 'opacity-60 transition-opacity' : undefined}>
-          <NearbyReport data={data} fullServiceOnly={fullServiceOnly} />
+          <NearbyReport data={data} fullServiceOnly={fullServiceOnly} liveWaits={liveWaits} now={Date.now()} />
         </div>
       )}
 
@@ -185,6 +199,10 @@ export default function NearbyView({ zip: routeZip }: { zip?: string }) {
             text: 'Only hospitals whose whole margin of error lies at least one typical difference from expected get a label. Most hospitals are within the normal range.',
           },
           {
+            term: 'Live ER wait',
+            text: "Posted by the hospital itself, for the few systems that publish one (Northwell and NYU Langone). It's the estimated time from check-in to first being seen by a clinician, not the whole visit, so it's much shorter than CMS's median visit length and isn't part of any score. It changes quickly, and the sickest patients are always seen first. If it's an emergency, call 911. Don't pick an ER by wait time.",
+          },
+          {
             term: 'Distance',
             text: "Straight-line miles between ZIP code centers, not driving distance. A hospital listed at 0 miles is in your ZIP code.",
           },
@@ -195,7 +213,14 @@ export default function NearbyView({ zip: routeZip }: { zip?: string }) {
 }
 
 // The results, rendered from data (SSR-tested in NearbyView.test.tsx).
-export function NearbyReport({ data, fullServiceOnly }: { data: Nearby; fullServiceOnly: boolean }) {
+export function NearbyReport({ data, fullServiceOnly, liveWaits = null, now = Date.now() }: {
+  data: Nearby
+  fullServiceOnly: boolean
+  liveWaits?: LiveWaits | null
+  now?: number
+}) {
+  const live = waitsByHospital(liveWaits, now)
+  const withLive = data.hospitals.filter(h => h.emergencyServices !== false && live.has(h.id)).length
   const label = data.scope === 'overall' ? 'an overall score' : `a ${SCOPE_INFO[data.scope].label.toLowerCase()} score`
   const scoredAll = data.hospitals.filter(h => h.score !== null)
   const scored = scoredAll.filter(h => !fullServiceOnly || h.overallGroups === 5)
@@ -227,15 +252,23 @@ export function NearbyReport({ data, fullServiceOnly }: { data: Nearby; fullServ
             </>}
         {scored.length === 0 && data.miles < 100 && ' Try a wider radius.'}
       </p>
+      {withLive > 0 && (
+        <p className="text-sm text-gray-600 max-w-3xl bg-sky-50 border border-sky-200 rounded-md px-3 py-2">
+          {withLive} {withLive === 1 ? 'hospital here posts' : 'hospitals here post'} a live ER wait (time until first
+          seen, updated every 5–15 minutes). <strong>If it's an emergency, call 911</strong> rather than choosing an ER
+          by wait time.
+        </p>
+      )}
 
       {scored.length > 0 && scored.length <= SHORT_LIST && (
-        <NearbyTable title="Best to worst" tone="text-gray-800" rows={scored} rank={i => i + 1} />
+        <NearbyTable title="Best to worst" tone="text-gray-800" rows={scored} rank={i => i + 1} live={live} now={now} />
       )}
       {scored.length > SHORT_LIST && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <NearbyTable title="Best nearby" tone="text-green-700" rows={scored.slice(0, 5)} rank={i => i + 1} />
+          <NearbyTable title="Best nearby" tone="text-green-700" rows={scored.slice(0, 5)} rank={i => i + 1} live={live} now={now} />
           <NearbyTable
             title="Worst nearby" tone="text-red-700" rows={scored.slice(-5).reverse()} rank={i => scored.length - i}
+            live={live} now={now}
           />
         </div>
       )}
@@ -245,14 +278,17 @@ export function NearbyReport({ data, fullServiceOnly }: { data: Nearby; fullServ
           <summary className="px-4 py-3 font-semibold text-gray-700 cursor-pointer select-none">
             All {data.hospitals.length} hospitals within {data.miles} miles
           </summary>
-          <AllHospitals hospitals={data.hospitals} />
+          <AllHospitals hospitals={data.hospitals} live={live} now={now} />
         </details>
       )}
     </section>
   )
 }
 
-function Notes({ h }: { h: NearbyHospital }) {
+type Live = Map<string, LiveWait[]>
+
+function Notes({ h, live, now }: { h: NearbyHospital; live: Live; now: number }) {
+  const waits = h.emergencyServices === false ? undefined : live.get(h.id)
   return (
     <>
       <div className="text-xs text-gray-500">
@@ -274,15 +310,18 @@ function Notes({ h }: { h: NearbyHospital }) {
           <span className="px-1.5 py-0.5 rounded border text-xs bg-gray-50 text-gray-600 border-gray-200">No emergency room</span>
         )}
       </div>
+      {waits && <LiveWaitNote waits={waits} now={now} />}
     </>
   )
 }
 
-function NearbyTable({ title, tone, rows, rank }: {
+function NearbyTable({ title, tone, rows, rank, live, now }: {
   title: string
   tone: string
   rows: NearbyHospital[]
   rank: (i: number) => number
+  live: Live
+  now: number
 }) {
   return (
     <div>
@@ -302,7 +341,7 @@ function NearbyTable({ title, tone, rows, rank }: {
                 <td className="px-3 py-2 text-gray-400 tabular-nums">{rank(i)}</td>
                 <td className="px-3 py-2">
                   <a href={href('hospitals', h.id)} className="font-medium text-gray-800 hover:text-blue-700 hover:underline">{h.name}</a>
-                  <Notes h={h} />
+                  <Notes h={h} live={live} now={now} />
                 </td>
                 <td className="px-3 py-2 text-right font-mono text-gray-700 whitespace-nowrap">
                   {formatScore(h.score!)}
@@ -317,7 +356,7 @@ function NearbyTable({ title, tone, rows, rank }: {
   )
 }
 
-function AllHospitals({ hospitals }: { hospitals: NearbyHospital[] }) {
+function AllHospitals({ hospitals, live, now }: { hospitals: NearbyHospital[]; live: Live; now: number }) {
   return (
     <div className="overflow-x-auto border-t border-gray-200">
       <table className="w-full text-sm">
@@ -332,7 +371,7 @@ function AllHospitals({ hospitals }: { hospitals: NearbyHospital[] }) {
             <tr key={h.id} className="align-top">
               <td className="px-3 py-2">
                 <a href={href('hospitals', h.id)} className="font-medium text-gray-800 hover:text-blue-700 hover:underline">{h.name}</a>
-                <Notes h={h} />
+                <Notes h={h} live={live} now={now} />
               </td>
               <td className="px-3 py-2 text-right font-mono text-gray-700 whitespace-nowrap">
                 {h.score === null
@@ -343,6 +382,35 @@ function AllHospitals({ hospitals }: { hospitals: NearbyHospital[] }) {
           ))}
         </tbody>
       </table>
+    </div>
+  )
+}
+
+// Each ER campus the hospital reports under, with its posted wait and age.
+function LiveWaitNote({ waits, now }: { waits: LiveWait[]; now: number }) {
+  const oldest = Math.max(...waits.map(w => minutesAgo(w.asOf, now)))
+  const source = waits[0]
+  return (
+    <div className="mt-1.5 text-xs text-sky-900 bg-sky-50 border border-sky-200 rounded px-2 py-1">
+      <span className="font-semibold">Live ER wait</span>
+      {waits.length === 1
+        ? <> <span className="font-mono">{formatWait(waits[0].minutes)}</span> <span className="text-sky-700">at {waits[0].campus}</span></>
+        : (
+            <ul className="mt-0.5 space-y-0.5">
+              {waits.map(w => (
+                <li key={w.campus}>
+                  <span className="font-mono">{formatWait(w.minutes)}</span> · {w.campus}{' '}
+                  <span className="text-sky-700">({w.address})</span>
+                </li>
+              ))}
+            </ul>
+          )}
+      <div className="text-sky-700">
+        Until first seen · updated {formatAge(oldest)} ·{' '}
+        <a href={source.sourceUrl} target="_blank" rel="noreferrer" className="underline hover:text-sky-900">
+          {SOURCE_NAMES[source.source]}
+        </a>
+      </div>
     </div>
   )
 }
